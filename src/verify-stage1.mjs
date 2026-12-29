@@ -215,6 +215,7 @@ export async function runStage1({
   pr = null,
   baseRef = "origin/main",
   headRef = "HEAD",
+  headShaOverride = null,
   baseManifestPath = null,
   changedFilesOverride = null,
   seamOnly = false,
@@ -230,7 +231,10 @@ export async function runStage1({
     throw new Error(`Missing manifest at ${manifestPath}`);
   }
   const manifest = parseManifestFile(manifestPath);
-  const headSha = readHeadSha(cwd);
+  const headSha =
+    typeof headShaOverride === "string" && /^[0-9a-f]{40}$/i.test(headShaOverride.trim())
+      ? headShaOverride.trim().toLowerCase()
+      : readHeadSha(cwd);
   const diffLookup = changedFilesOverride
     ? { ok: true, entries: changedFilesOverride }
     : listChangedEntries(cwd, baseRef, headRef);
@@ -448,6 +452,7 @@ if (isDirectCliRun()) {
       pr: { type: "string" },
       base: { type: "string", default: "origin/main" },
       head: { type: "string", default: "HEAD" },
+      "head-sha": { type: "string" },
       "base-manifest": { type: "string" },
       "seam-only": { type: "boolean", default: false },
       "skip-install": { type: "boolean", default: false },
@@ -468,6 +473,7 @@ if (isDirectCliRun()) {
     pr: Number.isInteger(prNum) ? prNum : null,
     baseRef: values.base,
     headRef: values.head,
+    headShaOverride: values["head-sha"] ?? null,
     baseManifestPath: values["base-manifest"] ?? null,
     seamOnly: values["seam-only"],
     skipInstall: values["skip-install"],

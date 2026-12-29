@@ -82,6 +82,7 @@ jobs:
           SKIP_AUDIT: ${{ inputs.skip_audit }}
           BASE_REF: ${{ steps.meta.outputs.base_ref }}
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           ARGS=(
@@ -90,6 +91,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY"
             --base "$BASE_REF"
             --head HEAD
+            --head-sha "$PR_HEAD_SHA"
             --base-manifest "$RUNNER_TEMP/levi-stage1/base-levi.json"
             --out-packet "$RUNNER_TEMP/levi-stage1/packet.json"
             --out-summary "$RUNNER_TEMP/levi-stage1/summary.md"
