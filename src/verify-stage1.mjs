@@ -145,12 +145,21 @@ function detectSensitiveManifestChanges(baseManifest, headManifest) {
 }
 
 // Hardened OIDC reporter used ONLY by trusted workflows (Stage 2 / Maintenance) — NEVER by untrusted Stage 1 PR jobs.
+// `allowLocalLoopback` is programmatic-only (never read from env vars) and permits ONLY 127.0.0.1/localhost for local simulations.
+function isLoopbackHttp(parsed) {
+  return (
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]")
+  );
+}
+
 export async function reportPacketViaOidc({
   leviUrl,
   packet,
   markdown,
   stage = packet?.stage ?? "stage2",
   allowedOrigins = null,
+  allowLocalLoopback = false,
   fetcher = fetch,
   env = process.env,
   timeoutMs = 15_000,
@@ -162,7 +171,7 @@ export async function reportPacketViaOidc({
   } catch {
     return { sent: false, reason: "invalid_levi_url" };
   }
-  if (parsedLevi.protocol !== "https:") {
+  if (parsedLevi.protocol !== "https:" && !(allowLocalLoopback && isLoopbackHttp(parsedLevi))) {
     return { sent: false, reason: "insecure_levi_url" };
   }
   if (Array.isArray(allowedOrigins) && allowedOrigins.length > 0 && !allowedOrigins.includes(parsedLevi.origin)) {
@@ -179,7 +188,7 @@ export async function reportPacketViaOidc({
   } catch {
     return { sent: false, reason: "invalid_oidc_url" };
   }
-  if (tokenUrl.protocol !== "https:") {
+  if (tokenUrl.protocol !== "https:" && !(allowLocalLoopback && isLoopbackHttp(tokenUrl))) {
     return { sent: false, reason: "insecure_oidc_url" };
   }
   tokenUrl.searchParams.set("audience", parsedLevi.origin);

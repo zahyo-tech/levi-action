@@ -1,7 +1,7 @@
 {
   "name": "@zahyo/levi-action",
-  "version": "0.1.0",
-  "description": "Reusable split-job verification gate, seam guard, agent failure packets, and upstream fork sync for Levi Factory.",
+  "version": "0.2.0",
+  "description": "Reusable split-job verification gate, BYOK adversarial review, seam guard, agent failure packets, and upstream fork sync for Levi Factory.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -10,7 +10,8 @@
   "bin": {
     "levi-verify": "./src/verify-stage1.mjs",
     "levi-review": "./src/verify-stage2.mjs",
-    "levi-sync": "./src/sync-upstream.mjs"
+    "levi-sync": "./src/sync-upstream.mjs",
+    "levi-init": "./src/init-repo.mjs"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs"

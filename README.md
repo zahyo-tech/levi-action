@@ -40,12 +40,22 @@ jobs:
     uses: zahyo-tech/levi-action/.github/workflows/verify-stage2.yml@v1
     with:
       stage1_run_id: ${{ github.event.workflow_run.id }}
-      policy_only: true
+      policy_only: false
+      auto_byok: true
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     permissions:
       contents: read
       actions: read
       pull-requests: read
       id-token: write
+```
+
+Or generate `levi.json`, `CUSTOMIZE.md`, and both workflows automatically:
+
+```bash
+node src/init-repo.mjs --workdir /path/to/repo --mode upstream --branch main
 ```
 
 *(Pin `@v1` to an exact commit SHA for production repos.)*

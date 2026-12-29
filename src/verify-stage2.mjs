@@ -9,6 +9,7 @@ import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { createByokReviewer, validateEndpointUrl } from "./byok-reviewer.mjs";
 import { parseManifest } from "./manifest.mjs";
 import { evaluateSeamGuard, normalizeRepoPath } from "./seam-guard.mjs";
 import { buildAgentPacket, redactText, renderPacketMarkdown } from "./packet.mjs";
@@ -97,10 +98,20 @@ export function buildReviewMessages({ repo, pr, diffText, stage1Packet }) {
 // Authoritative GitHub REST lookup for trusted Stage 2 (`workflow_run`).
 // Handles fork PRs where `run.pull_requests` is `[]`, pins to `run.head_sha` (no TOCTOU head swap),
 // checks `run.conclusion`, flags >300-file truncation, and loads base `levi.json` fail-closed.
-export async function fetchAuthoritativePrContext({ repo, stage1RunId, githubToken, fetcher = fetch, timeoutMs = 15_000 }) {
+export async function fetchAuthoritativePrContext({
+  repo,
+  stage1RunId,
+  githubToken,
+  githubApiBaseUrl = "https://api.github.com",
+  allowLocalLoopback = false,
+  fetcher = fetch,
+  timeoutMs = 15_000,
+}) {
   if (!repo || !stage1RunId || !githubToken) {
     throw new Error("Missing repo, stage1RunId, or githubToken for authoritative Stage 2 GitHub API lookup.");
   }
+  const apiBase = validateEndpointUrl(githubApiBaseUrl, { allowLocalLoopback, label: "GitHub API" });
+  const apiOrigin = apiBase.origin;
   const normalizedRepo = repo.trim().toLowerCase();
   const headers = {
     Authorization: `Bearer ${githubToken}`,
@@ -109,7 +120,7 @@ export async function fetchAuthoritativePrContext({ repo, stage1RunId, githubTok
     "User-Agent": "levi-action-stage2",
   };
   const api = async (path, accept = "application/vnd.github+json", { allow406 = false } = {}) => {
-    const res = await fetcher(`https://api.github.com${path}`, {
+    const res = await fetcher(`${apiOrigin}${path}`, {
       headers: { ...headers, Accept: accept },
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
@@ -303,10 +314,18 @@ function writeOutputs(packet, markdown, outPacket, outSummary) {
   if (outSummary) writeFileSync(resolve(outSummary), `${markdown}\n`, "utf8");
 }
 
-async function emitAndReport({ packet, outPacket, outSummary, leviUrl }) {
+async function emitAndReport({ packet, outPacket, outSummary, leviUrl, allowLocalLoopback = false, oidcEnv = process.env, fetcher = fetch }) {
   const markdown = renderPacketMarkdown(packet);
   writeOutputs(packet, markdown, outPacket, outSummary);
-  const oidc = await reportPacketViaOidc({ leviUrl, packet, markdown, stage: "stage2" }).catch((err) => ({
+  const oidc = await reportPacketViaOidc({
+    leviUrl,
+    packet,
+    markdown,
+    stage: "stage2",
+    allowLocalLoopback,
+    env: oidcEnv,
+    fetcher,
+  }).catch((err) => ({
     sent: false,
     reason: err instanceof Error ? err.message : String(err),
   }));
@@ -324,12 +343,17 @@ export async function runStage2({
   baseManifest = null,
   maxUsdPerPr = 0.65,
   policyOnly = false,
+  autoByok = false,
   outPacket = null,
   outSummary = null,
   leviUrl = process.env.LEVI_URL ?? null,
   reviewer = null,
   diffTruncatedOverride = false,
+  allowLocalLoopback = false,
+  oidcEnv = process.env,
+  fetcher = fetch,
 } = {}) {
+  const emit = (packet) => emitAndReport({ packet, outPacket, outSummary, leviUrl, allowLocalLoopback, oidcEnv, fetcher });
   const rawStage1 = JSON.parse(readBoundedFile(resolve(stage1PacketPath)));
   if (!rawStage1 || typeof rawStage1 !== "object" || rawStage1.schema !== "levi.packet.v1") {
     throw new Error("Invalid Stage 1 artifact: expected levi.packet.v1 JSON object.");
@@ -346,8 +370,8 @@ export async function runStage2({
   // Fail closed on unresolved fork PR, PR head TOCTOU swap, missing base levi.json, or artifact tampering.
   if (authoritativeContext) {
     if (authoritativeContext.unresolvedPr) {
-      return emitAndReport({
-        packet: buildAgentPacket({
+      return emit(
+        buildAgentPacket({
           repo,
           pr,
           headSha,
@@ -367,15 +391,12 @@ export async function runStage2({
             },
           ],
         }),
-        outPacket,
-        outSummary,
-        leviUrl,
-      });
+      );
     }
 
     if (authoritativeContext.prHeadMatched === false) {
-      return emitAndReport({
-        packet: buildAgentPacket({
+      return emit(
+        buildAgentPacket({
           repo,
           pr,
           headSha,
@@ -395,15 +416,12 @@ export async function runStage2({
             },
           ],
         }),
-        outPacket,
-        outSummary,
-        leviUrl,
-      });
+      );
     }
 
     if (!effectiveManifest) {
-      return emitAndReport({
-        packet: buildAgentPacket({
+      return emit(
+        buildAgentPacket({
           repo,
           pr,
           headSha,
@@ -423,10 +441,7 @@ export async function runStage2({
             },
           ],
         }),
-        outPacket,
-        outSummary,
-        leviUrl,
-      });
+      );
     }
 
     // Strict equality — empty or missing artifact identity is rejected as tampering.
@@ -441,8 +456,8 @@ export async function runStage2({
         (Boolean(authoritativeContext.runConclusion) && authoritativeContext.runConclusion !== "success"));
 
     if (identityTampered || conclusionTampered) {
-      return emitAndReport({
-        packet: buildAgentPacket({
+      return emit(
+        buildAgentPacket({
           repo,
           pr,
           headSha,
@@ -464,10 +479,7 @@ export async function runStage2({
             },
           ],
         }),
-        outPacket,
-        outSummary,
-        leviUrl,
-      });
+      );
     }
   }
 
@@ -476,8 +488,8 @@ export async function runStage2({
     ? evaluateSeamGuard(effectiveManifest, effectiveChanged)
     : { status: rawStage1.seam_status ?? "not_applicable", violations: [] };
   if (trustedSeam.status === "failed") {
-    return emitAndReport({
-      packet: buildAgentPacket({
+    return emit(
+      buildAgentPacket({
         repo,
         pr,
         headSha,
@@ -489,16 +501,13 @@ export async function runStage2({
         seamGuard: trustedSeam,
         failures: trustedSeam.violations,
       }),
-      outPacket,
-      outSummary,
-      leviUrl,
-    });
+    );
   }
 
   // Propagate non-PASS Stage 1 verdict cleanly via trusted OIDC.
   if (rawStage1.verdict !== "PASS") {
-    const res = await emitAndReport({
-      packet: buildAgentPacket({
+    const res = await emit(
+      buildAgentPacket({
         repo,
         pr,
         headSha,
@@ -510,10 +519,7 @@ export async function runStage2({
         seamGuard: trustedSeam,
         failures: Array.isArray(rawStage1.failures) ? rawStage1.failures : [],
       }),
-      outPacket,
-      outSummary,
-      leviUrl,
-    });
+    );
     return { ...res, skipped: "stage1_not_passed" };
   }
 
@@ -537,12 +543,15 @@ export async function runStage2({
     }
   }
 
+  const isPushEvent = authoritativeContext?.runEvent === "push";
+  const effectiveReviewer = policyOnly || isPushEvent ? null : reviewer;
+
   let verdict = "NEEDS_HUMAN";
   let failures = [];
   let costUsd = 0;
   let stepName = "stage2-review";
 
-  if ((sensitiveFiles.length > 0 || filesTruncated) && !reviewer) {
+  if ((sensitiveFiles.length > 0 || filesTruncated) && !effectiveReviewer) {
     verdict = "NEEDS_HUMAN";
     if (filesTruncated) {
       failures.push({
@@ -564,58 +573,80 @@ export async function runStage2({
         fix_hint: "Have a maintainer review the sensitive path diff before merging.",
       });
     }
-  } else if (reviewer) {
+  } else if (effectiveReviewer) {
     const messages = buildReviewMessages({ repo, pr, diffText, stage1Packet: rawStage1 });
-    const reviewed = await reviewer({ ...messages, maxUsd: maxUsdPerPr });
-    costUsd = Number(reviewed?.cost_usd);
-    const rawVerdict = reviewed?.verdict;
-    if (!Number.isFinite(costUsd) || costUsd < 0) {
-      verdict = "NEEDS_HUMAN";
-      failures = [{ kind: "review_error", file: null, line: null, message: "Reviewer returned invalid cost_usd; failing closed.", repro_cmd: "", fix_hint: "Inspect reviewer configuration." }];
-    } else if (costUsd > maxUsdPerPr) {
+    let reviewed;
+    try {
+      reviewed = await effectiveReviewer({ ...messages, maxUsd: maxUsdPerPr });
+    } catch (err) {
+      reviewed = null;
       verdict = "NEEDS_HUMAN";
       failures = [
         {
-          kind: "budget_cap",
+          kind: "review_error",
           file: null,
           line: null,
-          message: `Stage 2 review spend ($${costUsd.toFixed(4)}) exceeded cap ($${maxUsdPerPr.toFixed(2)}).`,
+          message: redactText(err instanceof Error ? err.message : "Stage 2 reviewer call failed; failing closed.", 220),
           repro_cmd: "",
-          fix_hint: "Review manually or raise factory.stage2_review.max_usd_per_pr in levi.json.",
+          fix_hint: "Inspect BYOK API key or provider status, then re-run Stage 2.",
         },
       ];
-    } else if (!ALLOWED_VERDICTS.has(rawVerdict)) {
-      verdict = "NEEDS_HUMAN";
-      failures = [{ kind: "review_error", file: null, line: null, message: "Reviewer returned invalid verdict; failing closed.", repro_cmd: "", fix_hint: "Review PR manually." }];
-    } else {
-      failures = Array.isArray(reviewed.failures) ? reviewed.failures : [];
-      if (rawVerdict === "PASS" && (sensitiveFiles.length > 0 || diffTruncated || filesTruncated)) {
+    }
+    if (reviewed) {
+      costUsd = Number(reviewed?.cost_usd);
+      const rawVerdict = reviewed?.verdict;
+      if (!Number.isFinite(costUsd) || costUsd < 0) {
         verdict = "NEEDS_HUMAN";
-        if (sensitiveFiles.length > 0) {
-          failures.push({
-            kind: "security_tier",
-            file: sensitiveFiles[0],
-            line: 1,
-            message: `Automated review passed, but PR touches sensitive path "${sensitiveFiles[0]}".`,
-            repro_cmd: "",
-            fix_hint: "Maintainer final sign-off required for sensitive files.",
-          });
-        }
-        if (diffTruncated || filesTruncated) {
-          failures.push({
-            kind: filesTruncated ? "files_truncated" : "diff_truncated",
+        failures = [{ kind: "review_error", file: null, line: null, message: "Reviewer returned invalid cost_usd; failing closed.", repro_cmd: "", fix_hint: "Inspect reviewer configuration." }];
+      } else if (costUsd > maxUsdPerPr) {
+        verdict = "NEEDS_HUMAN";
+        failures = [
+          {
+            kind: "budget_cap",
             file: null,
             line: null,
-            message: "PR diff or changed-file list was truncated — escalating for human review.",
+            message: `Stage 2 review spend ($${costUsd.toFixed(4)}) exceeded cap ($${maxUsdPerPr.toFixed(2)}).`,
             repro_cmd: "",
-            fix_hint: "Split into smaller PRs or have a maintainer review the full diff.",
-          });
-        }
+            fix_hint: "Review manually or raise factory.stage2_review.max_usd_per_pr in levi.json.",
+          },
+        ];
+      } else if (!ALLOWED_VERDICTS.has(rawVerdict)) {
+        verdict = "NEEDS_HUMAN";
+        failures = [{ kind: "review_error", file: null, line: null, message: "Reviewer returned invalid verdict; failing closed.", repro_cmd: "", fix_hint: "Review PR manually." }];
       } else {
-        verdict = rawVerdict;
+        const reviewerFailures = Array.isArray(reviewed.failures) ? [...reviewed.failures] : [];
+        const escalations = [];
+        if (rawVerdict === "PASS" && (sensitiveFiles.length > 0 || diffTruncated || filesTruncated)) {
+          verdict = "NEEDS_HUMAN";
+          if (sensitiveFiles.length > 0) {
+            escalations.push({
+              kind: "security_tier",
+              file: sensitiveFiles[0],
+              line: 1,
+              message: `Automated review passed, but PR touches sensitive path "${sensitiveFiles[0]}".`,
+              repro_cmd: "",
+              fix_hint: "Maintainer final sign-off required for sensitive files.",
+            });
+          }
+          if (diffTruncated || filesTruncated) {
+            escalations.push({
+              kind: filesTruncated ? "files_truncated" : "diff_truncated",
+              file: null,
+              line: null,
+              message: "PR diff or changed-file list was truncated — escalating for human review.",
+              repro_cmd: "",
+              fix_hint: "Split into smaller PRs or have a maintainer review the full diff.",
+            });
+          }
+          // Prepend system escalations so reviewer findings can never evict them past the 8-item cap.
+          failures = [...escalations, ...reviewerFailures];
+        } else {
+          failures = reviewerFailures;
+          verdict = rawVerdict;
+        }
       }
     }
-  } else if (policyOnly) {
+  } else if (policyOnly || autoByok || isPushEvent) {
     stepName = "stage2-policy";
     if (diffTruncated || filesTruncated) {
       verdict = "NEEDS_HUMAN";
@@ -646,8 +677,8 @@ export async function runStage2({
     ];
   }
 
-  return emitAndReport({
-    packet: buildAgentPacket({
+  return emit(
+    buildAgentPacket({
       repo,
       pr,
       headSha,
@@ -660,10 +691,7 @@ export async function runStage2({
       seamGuard: trustedSeam,
       failures,
     }),
-    outPacket,
-    outSummary,
-    leviUrl,
-  });
+  );
 }
 
 function isDirectCliRun() {
@@ -685,6 +713,7 @@ if (isDirectCliRun()) {
       diff: { type: "string" },
       "max-usd": { type: "string", default: "0.65" },
       "policy-only": { type: "boolean", default: false },
+      "auto-byok": { type: "boolean", default: false },
       "out-packet": { type: "string" },
       "out-summary": { type: "string" },
       "levi-url": { type: "string" },
@@ -697,8 +726,18 @@ if (isDirectCliRun()) {
     process.exit(2);
   }
 
+  const rawMaxUsd = String(values["max-usd"] ?? "").trim();
+  if (!rawMaxUsd || !Number.isFinite(Number(rawMaxUsd))) {
+    process.stderr.write("Invalid --max-usd value; expected a finite number.\n");
+    process.exit(2);
+  }
+
   let authoritativeContext = null;
-  if (values["stage1-run-id"] && process.env.GITHUB_TOKEN) {
+  if (values["stage1-run-id"]) {
+    if (!process.env.GITHUB_TOKEN) {
+      process.stderr.write("Missing GITHUB_TOKEN when --stage1-run-id is provided (failing closed).\n");
+      process.exit(2);
+    }
     authoritativeContext = await fetchAuthoritativePrContext({
       repo: values.repo ?? process.env.GITHUB_REPOSITORY ?? "",
       stage1RunId: values["stage1-run-id"],
@@ -706,12 +745,16 @@ if (isDirectCliRun()) {
     });
   }
 
+  const byokReviewer = values["policy-only"] ? null : createByokReviewer({ env: process.env });
+
   const { packet, markdown } = await runStage2({
     stage1PacketPath: values["stage1-packet"],
     diffPath: values.diff ?? null,
     authoritativeContext,
-    maxUsdPerPr: Number(values["max-usd"]),
+    maxUsdPerPr: Number(rawMaxUsd),
     policyOnly: values["policy-only"],
+    autoByok: values["auto-byok"],
+    reviewer: byokReviewer,
     outPacket: values["out-packet"] ?? null,
     outSummary: values["out-summary"] ?? null,
     leviUrl: values["levi-url"] ?? process.env.LEVI_URL ?? null,

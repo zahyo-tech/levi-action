@@ -17,6 +17,11 @@ on:
         required: false
         type: boolean
         default: true
+      auto_byok:
+        description: When policy_only is false, automatically run BYOK LLM review if ANTHROPIC_API_KEY or OPENAI_API_KEY is configured, otherwise fall back to deterministic policy gate
+        required: false
+        type: boolean
+        default: false
       levi_url:
         description: Levi control-plane HTTPS URL for keyless OIDC reporting
         required: false
@@ -74,28 +79,34 @@ jobs:
           LEVI_URL: ${{ inputs.levi_url }}
           MAX_USD: ${{ inputs.max_usd_per_pr }}
           POLICY_ONLY: ${{ inputs.policy_only }}
+          AUTO_BYOK: ${{ inputs.auto_byok }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -euo pipefail
+          STAGE2_OUT="$RUNNER_TEMP/levi-stage2"
+          rm -rf "$STAGE2_OUT"
+          mkdir -p "$STAGE2_OUT"
           ARGS=(
             levi-action/src/verify-stage2.mjs
             --stage1-packet "$RUNNER_TEMP/levi-stage1/packet.json"
             --stage1-run-id "$STAGE1_RUN_ID"
             --repo "$GITHUB_REPOSITORY"
             --max-usd "$MAX_USD"
-            --out-packet "$RUNNER_TEMP/levi-stage1/stage2-packet.json"
-            --out-summary "$RUNNER_TEMP/levi-stage1/stage2-summary.md"
+            --out-packet "$STAGE2_OUT/stage2-packet.json"
+            --out-summary "$STAGE2_OUT/stage2-summary.md"
             --levi-url "$LEVI_URL"
           )
           if [ "$POLICY_ONLY" = "true" ]; then
             ARGS+=(--policy-only)
+          elif [ "$AUTO_BYOK" = "true" ]; then
+            ARGS+=(--auto-byok)
           fi
           set +e
           node "${ARGS[@]}"
           EXIT_CODE=$?
           set -e
-          if [ -f "$RUNNER_TEMP/levi-stage1/stage2-summary.md" ]; then
-            cat "$RUNNER_TEMP/levi-stage1/stage2-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$STAGE2_OUT/stage2-summary.md" ]; then
+            cat "$STAGE2_OUT/stage2-summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit $EXIT_CODE
