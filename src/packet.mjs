@@ -102,15 +102,44 @@ export function extractFailureDiagnostics(output, stepName, fallbackCmd) {
     /^([^\s:][^:\s]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+)(?::\d+)?\s*(?:-|\s)\s*(.+)$/,
     /^(?:✖|FAIL|AssertionError\b.*)$/,
   ];
+  // Capture `node --test` headers (`test at scripts/foo.mjs:8:1`) and relative stack frames (`at ... (scripts/foo.mjs:13:12)`).
+  const testAtPattern = /^test at\s+([^\s:][^:\s]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+)(?::\d+)?$/;
+  const stackLocPattern = /\((?:file:\/\/\/(?:[^)\s/]+\/)*)?([a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)*\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):\d+\)/;
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  let contextFile = null;
+  let contextLine = null;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx].trim();
     if (!line) continue;
+    const testAt = testAtPattern.exec(line);
+    if (testAt) {
+      contextFile = testAt[1];
+      contextLine = Number(testAt[2]);
+      continue;
+    }
     for (let pIdx = 0; pIdx < patterns.length; pIdx += 1) {
       const m = patterns[pIdx].exec(line);
       if (!m) continue;
-      const file = pIdx < 2 ? m[1] : null;
-      const lineNo = pIdx < 2 ? Number(m[2]) : null;
+      let file = pIdx < 2 ? m[1] : contextFile;
+      let lineNo = pIdx < 2 ? Number(m[2]) : contextLine;
+      // Look ahead 1-3 lines for a more exact stack-frame location after AssertionError/FAIL.
+      if (pIdx === 2) {
+        for (let look = idx + 1; look <= Math.min(idx + 3, lines.length - 1); look += 1) {
+          const stackMatch = stackLocPattern.exec(lines[look]);
+          if (stackMatch && !stackMatch[1].startsWith("node:")) {
+            const candidate = stackMatch[1];
+            // Prefer repo-relative path segment matching contextFile if present, otherwise keep last 2-3 segments.
+            if (contextFile && candidate.endsWith(contextFile)) {
+              file = contextFile;
+            } else if (!file) {
+              file = candidate;
+            }
+            lineNo = Number(stackMatch[2]);
+            break;
+          }
+        }
+      }
       const message = redactText(pIdx < 2 ? m[3] : line, 180);
       const key = `${file ?? ""}:${lineNo ?? ""}:${message.slice(0, 60)}`;
       if (seen.has(key)) break;

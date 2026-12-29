@@ -839,8 +839,43 @@ test("init-repo: detects npm/pnpm scripts & custom seams, rejects symlinks & inv
     assert.throws(() => generateRepoScaffold({ workdir: dir, mode: "upstream", defaultBranch: "-main" }));
     assert.throws(() => generateRepoScaffold({ workdir: dir, mode: "upstream", defaultBranch: "main.lock" }));
     assert.throws(() => generateRepoScaffold({ workdir: dir, mode: "upstream", defaultBranch: null }));
+
+    // Auto-detects Next.js deploy metadata when `next` is in dependencies
+    const nextDir = makeTempDir();
+    try {
+      writeFileSync(
+        join(nextDir, "package.json"),
+        JSON.stringify({ name: "next-demo", scripts: { build: "next build" }, dependencies: { next: "15.3.8" } }),
+      );
+      const nextScaffold = generateRepoScaffold({ workdir: nextDir, mode: "upstream", actionRef: "v0.2.0" });
+      const nextManifest = JSON.parse(nextScaffold["levi.json"]);
+      assert.equal(nextManifest.deploy.kind, "next-starter");
+      assert.equal(nextManifest.deploy.output_dir, ".next");
+    } finally {
+      rmSync(nextDir, { recursive: true, force: true });
+    }
+
+    // CLI --help prints usage and exits 0
+    const helpRes = spawnSync(process.execPath, [join(process.cwd(), "src", "init-repo.mjs"), "--help"], { encoding: "utf8" });
+    assert.equal(helpRes.status, 0);
+    assert.ok(helpRes.stdout.includes("Usage: levi-init"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+test("packet: extracts file and line number from node --test AssertionError output", () => {
+  const output = [
+    "✖ custom/brand.ts seam exports valid brand identity (2.1ms)",
+    "  test at scripts/test-brand-seam.mjs:8:1",
+    "  AssertionError [ERR_ASSERTION]: accentColor must be a 6-digit hex color (#RRGGBB)",
+    "      at TestContext.<anonymous> (file:///workspace/scripts/test-brand-seam.mjs:13:12)",
+  ].join("\n");
+  const diags = extractFailureDiagnostics(output, "test:brand", "npm run test:brand");
+  const assertion = diags.find((d) => d.message.includes("accentColor"));
+  assert.ok(assertion);
+  assert.equal(assertion.file, "scripts/test-brand-seam.mjs");
+  assert.equal(assertion.line, 13);
+  assert.ok(assertion.fix_hint.includes("scripts/test-brand-seam.mjs:13"));
 });

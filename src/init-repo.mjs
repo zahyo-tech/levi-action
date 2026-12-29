@@ -94,6 +94,8 @@ function detectPackageProfile(rootReal) {
   }
   const profile = hasPnpm ? "pnpm-scripts" : "npm-scripts";
   let steps = ["test"];
+  let deployKind = "none";
+  let deployOutputDir = null;
   try {
     const rawPkg = readSafeRegularFile(rootReal, "package.json", MAX_PACKAGE_JSON_BYTES);
     if (rawPkg) {
@@ -101,11 +103,16 @@ function detectPackageProfile(rootReal) {
       const scripts = pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
       const matched = PREFERRED_VERIFY_SCRIPTS.filter((name) => Object.hasOwn(scripts, name));
       if (matched.length > 0) steps = matched.slice(0, 6);
+      const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+      if (Object.hasOwn(deps, "next")) {
+        deployKind = "next-starter";
+        deployOutputDir = ".next";
+      }
     }
   } catch {
     // Fall back to default verify step if package.json is unreadable or unsafe.
   }
-  return { profile, steps };
+  return { profile, steps, deploy: { kind: deployKind, output_dir: deployOutputDir, env_required: [] } };
 }
 
 function detectDefaultSeams(rootReal) {
@@ -154,7 +161,7 @@ export function generateRepoScaffold({
     throw new Error('mode="custom_fork" requires --upstream <owner/repo>.');
   }
 
-  const { profile, steps } = detectPackageProfile(rootReal);
+  const { profile, steps, deploy } = detectPackageProfile(rootReal);
   const seams = detectDefaultSeams(rootReal);
 
   const manifestCandidate = {
@@ -180,6 +187,7 @@ export function generateRepoScaffold({
       profile,
       steps,
     },
+    deploy,
     factory: {
       listed: Boolean(listed),
       open_tasks_label: "levi-open",
@@ -332,6 +340,7 @@ if (isDirectCliRun()) {
   const { values } = parseArgs({
     strict: true,
     options: {
+      help: { type: "boolean", short: "h", default: false },
       workdir: { type: "string", default: "." },
       mode: { type: "string", default: "upstream" },
       upstream: { type: "string" },
@@ -343,6 +352,30 @@ if (isDirectCliRun()) {
       json: { type: "boolean", default: false },
     },
   });
+
+  if (values.help) {
+    process.stdout.write(
+      [
+        "Usage: levi-init [options]",
+        "",
+        "Scaffold levi.json, CUSTOMIZE.md, and Levi Stage 1 / Stage 2 workflows.",
+        "",
+        "Options:",
+        "  --workdir <dir>        Target repository directory (default: .)",
+        "  --mode <mode>          upstream | custom_fork (default: upstream)",
+        "  --upstream <owner/repo> Required when --mode custom_fork",
+        "  --pinned-sha <sha>     Optional 40-char upstream commit SHA",
+        "  --branch <name>        Default branch name (default: main)",
+        "  --action-ref <ref>     levi-action release tag or 40-char SHA (default: v1)",
+        "  --listed               List public repo in Levi Factory directory",
+        "  --overwrite            Overwrite existing generated files (never follows symlinks)",
+        "  --json                 Emit JSON summary",
+        "  -h, --help             Show this help message",
+        "",
+      ].join("\n"),
+    );
+    process.exit(0);
+  }
 
   const result = initRepo({
     workdir: values.workdir,
