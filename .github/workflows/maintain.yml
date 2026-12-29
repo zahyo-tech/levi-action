@@ -1,0 +1,74 @@
+name: Levi Factory — Weekly Maintenance Check
+
+on:
+  workflow_call:
+    inputs:
+      node_version:
+        description: Node.js major version
+        required: false
+        type: string
+        default: "24"
+      levi_url:
+        description: Levi control-plane HTTPS URL
+        required: false
+        type: string
+        default: "https://levi.zahyo.tech"
+      action_ref:
+        description: Ref or commit SHA of zahyo-tech/levi-action to run
+        required: false
+        type: string
+        default: "v1"
+
+# Runs ONLY on scheduled/workflow_dispatch trusted default branch (never untrusted PRs).
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  maintain:
+    name: Levi Scheduled Maintenance (Deps & Verification)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out default branch into sibling repo/
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: repo
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out Levi verifier scripts into sibling levi-action/
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: zahyo-tech/levi-action
+          ref: ${{ inputs.action_ref }}
+          path: levi-action
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Run deterministic verification & CVE audit
+        env:
+          LEVI_URL: ${{ inputs.levi_url }}
+        run: |
+          set -euo pipefail
+          set +e
+          node levi-action/src/verify-stage1.mjs \
+            --workdir repo \
+            --repo "$GITHUB_REPOSITORY" \
+            --base HEAD \
+            --head HEAD \
+            --stage maintain \
+            --report-oidc \
+            --levi-url "$LEVI_URL" \
+            --out-packet "$RUNNER_TEMP/maint-packet.json" \
+            --out-summary "$RUNNER_TEMP/maint-summary.md"
+          EXIT_CODE=$?
+          set -e
+          if [ -f "$RUNNER_TEMP/maint-summary.md" ]; then
+            cat "$RUNNER_TEMP/maint-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $EXIT_CODE

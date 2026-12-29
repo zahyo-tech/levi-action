@@ -1,0 +1,120 @@
+name: Levi Factory — Stage 1 Verification (Untrusted, Zero Secrets)
+
+on:
+  workflow_call:
+    inputs:
+      node_version:
+        description: Node.js major version (24 or 26)
+        required: false
+        type: string
+        default: "24"
+      skip_audit:
+        description: Skip npm/pnpm audit stage
+        required: false
+        type: boolean
+        default: false
+      action_ref:
+        description: Ref or commit SHA of zahyo-tech/levi-action to run
+        required: false
+        type: string
+        default: "v1"
+
+# Security invariant: ZERO secrets and ZERO id-token: write in untrusted PR jobs.
+permissions:
+  contents: read
+
+jobs:
+  stage1:
+    name: Levi Stage 1 (Deterministic + Seam Guard)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out target repository into sibling repo/ (untrusted PR head)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out Levi verifier scripts into sibling levi-action/
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: zahyo-tech/levi-action
+          ref: ${{ inputs.action_ref }}
+          path: levi-action
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Extract trusted base levi.json (fail-closed)
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          PUSH_BEFORE: ${{ github.event.before || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/levi-stage1"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$BASE_SHA" ]; then
+              echo "::error::Missing pull_request.base.sha — failing closed."
+              exit 1
+            fi
+            git -C repo show "${BASE_SHA}:levi.json" > "$RUNNER_TEMP/levi-stage1/base-levi.json"
+            echo "base_ref=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            git -C repo show "${PUSH_BEFORE}:levi.json" > "$RUNNER_TEMP/levi-stage1/base-levi.json" 2>/dev/null \
+              || git -C repo show "HEAD:levi.json" > "$RUNNER_TEMP/levi-stage1/base-levi.json"
+            echo "base_ref=${PUSH_BEFORE}" >> "$GITHUB_OUTPUT"
+          else
+            git -C repo show "HEAD:levi.json" > "$RUNNER_TEMP/levi-stage1/base-levi.json"
+            echo "base_ref=HEAD" >> "$GITHUB_OUTPUT"
+          fi
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Stage 1 deterministic gate (zero secrets, allowlisted env)
+        id: verify
+        env:
+          SKIP_AUDIT: ${{ inputs.skip_audit }}
+          BASE_REF: ${{ steps.meta.outputs.base_ref }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            levi-action/src/verify-stage1.mjs
+            --workdir repo
+            --repo "$GITHUB_REPOSITORY"
+            --base "$BASE_REF"
+            --head HEAD
+            --base-manifest "$RUNNER_TEMP/levi-stage1/base-levi.json"
+            --out-packet "$RUNNER_TEMP/levi-stage1/packet.json"
+            --out-summary "$RUNNER_TEMP/levi-stage1/summary.md"
+          )
+          if [ -n "$PR_NUMBER" ]; then
+            ARGS+=(--pr "$PR_NUMBER")
+          fi
+          if [ "$SKIP_AUDIT" = "true" ]; then
+            ARGS+=(--skip-audit)
+          fi
+          set +e
+          node "${ARGS[@]}"
+          EXIT_CODE=$?
+          set -e
+          if [ -f "$RUNNER_TEMP/levi-stage1/summary.md" ]; then
+            cat "$RUNNER_TEMP/levi-stage1/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $EXIT_CODE
+
+      - name: Upload Stage 1 packet artifact for trusted Stage 2
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: levi-stage1-packet
+          path: |
+            ${{ runner.temp }}/levi-stage1/packet.json
+            ${{ runner.temp }}/levi-stage1/summary.md
+          retention-days: 7

@@ -1,0 +1,101 @@
+name: Levi Factory — Stage 2 Trusted Gate & Review (workflow_run, Read-Only API)
+
+on:
+  workflow_call:
+    inputs:
+      stage1_run_id:
+        description: workflow_run.id of the completed Stage 1 run
+        required: true
+        type: string
+      max_usd_per_pr:
+        description: Hard USD budget cap per PR review
+        required: false
+        type: string
+        default: "0.65"
+      policy_only:
+        description: Deterministic Stage 2 gate without LLM reviewer (authoritative API Seam Guard + sensitive-path escalation + OIDC reporting)
+        required: false
+        type: boolean
+        default: true
+      levi_url:
+        description: Levi control-plane HTTPS URL for keyless OIDC reporting
+        required: false
+        type: string
+        default: "https://levi.zahyo.tech"
+      action_ref:
+        description: Ref or commit SHA of zahyo-tech/levi-action to run
+        required: false
+        type: string
+        default: "v1"
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
+      OPENAI_API_KEY:
+        required: false
+
+# Security invariant: runs ONLY from trusted main via workflow_run; NEVER checks out or executes PR code.
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  id-token: write
+
+jobs:
+  stage2:
+    name: Levi Stage 2 (Trusted Policy, Seam Re-Check & OIDC Report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out Levi verifier scripts into levi-action/
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: zahyo-tech/levi-action
+          ref: ${{ inputs.action_ref }}
+          path: levi-action
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - name: Download Stage 1 packet artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: levi-stage1-packet
+          run-id: ${{ inputs.stage1_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/levi-stage1
+
+      - name: Run trusted Stage 2 gate against authoritative GitHub API
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STAGE1_RUN_ID: ${{ inputs.stage1_run_id }}
+          LEVI_URL: ${{ inputs.levi_url }}
+          MAX_USD: ${{ inputs.max_usd_per_pr }}
+          POLICY_ONLY: ${{ inputs.policy_only }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            levi-action/src/verify-stage2.mjs
+            --stage1-packet "$RUNNER_TEMP/levi-stage1/packet.json"
+            --stage1-run-id "$STAGE1_RUN_ID"
+            --repo "$GITHUB_REPOSITORY"
+            --max-usd "$MAX_USD"
+            --out-packet "$RUNNER_TEMP/levi-stage1/stage2-packet.json"
+            --out-summary "$RUNNER_TEMP/levi-stage1/stage2-summary.md"
+            --levi-url "$LEVI_URL"
+          )
+          if [ "$POLICY_ONLY" = "true" ]; then
+            ARGS+=(--policy-only)
+          fi
+          set +e
+          node "${ARGS[@]}"
+          EXIT_CODE=$?
+          set -e
+          if [ -f "$RUNNER_TEMP/levi-stage1/stage2-summary.md" ]; then
+            cat "$RUNNER_TEMP/levi-stage1/stage2-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $EXIT_CODE

@@ -1,0 +1,88 @@
+name: Levi Factory — Loop B Upstream Sync
+
+on:
+  workflow_call:
+    inputs:
+      upstream_branch:
+        description: Upstream branch to sync from
+        required: false
+        type: string
+        default: "main"
+      node_version:
+        description: Node.js major version
+        required: false
+        type: string
+        default: "24"
+      action_ref:
+        description: Ref or commit SHA of zahyo-tech/levi-action to run
+        required: false
+        type: string
+        default: "v1"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    name: Sync upstream into custom fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out custom fork into sibling repo/
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: repo
+          fetch-depth: 0
+
+      - name: Check out Levi sync engine into sibling levi-action/
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: zahyo-tech/levi-action
+          ref: ${{ inputs.action_ref }}
+          path: levi-action
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Merge upstream & emit Agent Packet (no GH_TOKEN exposed)
+        id: sync
+        env:
+          UPSTREAM_BRANCH: ${{ inputs.upstream_branch }}
+        run: |
+          set -euo pipefail
+          git -C repo config user.name "levi-factory[bot]"
+          git -C repo config user.email "levi-factory[bot]@users.noreply.github.com"
+          set +e
+          node levi-action/src/sync-upstream.mjs \
+            --workdir repo \
+            --repo "$GITHUB_REPOSITORY" \
+            --upstream-branch "$UPSTREAM_BRANCH" \
+            --out-packet "$RUNNER_TEMP/sync-packet.json" \
+            --out-summary "$RUNNER_TEMP/sync-summary.md"
+          SYNC_EXIT=$?
+          set -e
+          if [ -f "$RUNNER_TEMP/sync-summary.md" ]; then
+            cat "$RUNNER_TEMP/sync-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          BRANCH="$(git -C repo rev-parse --abbrev-ref HEAD)"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "sync_exit=${SYNC_EXIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Push sync branch and open or update PR
+        if: steps.sync.outputs.sync_exit == '0' && startsWith(steps.sync.outputs.branch, 'levi-sync/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_BRANCH: ${{ steps.sync.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git -C repo push --force-with-lease -u origin "$SYNC_BRANCH"
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --head "$SYNC_BRANCH" \
+            --title "[levi-sync] Upgrade upstream core (${SYNC_BRANCH#levi-sync/})" \
+            --body-file "$RUNNER_TEMP/sync-summary.md" \
+            || gh pr edit --repo "$GITHUB_REPOSITORY" "$SYNC_BRANCH" --body-file "$RUNNER_TEMP/sync-summary.md"
