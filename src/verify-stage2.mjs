@@ -254,7 +254,8 @@ export async function fetchAuthoritativePrContext({ repo, stage1RunId, githubTok
   }
 
   // Fetch trusted base branch levi.json fail-closed (never silently fall back to untrusted artifact seam_status).
-  const manifestRef = baseSha || run.repository?.default_branch || "main";
+  // On a `push` event to a default branch (e.g. `master` or `main`), `headSha` is already the trusted branch commit.
+  const manifestRef = baseSha || (runEvent === "push" ? headSha : run.repository?.default_branch || "main");
   let baseManifest = null;
   let baseManifestError = null;
   try {
