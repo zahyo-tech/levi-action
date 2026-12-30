@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      seam_only:
+        description: Run manifest and Seam Guard checks only without npm/pnpm install or scripts (ideal for polyglot/native monorepos with their own CI)
+        required: false
+        type: boolean
+        default: false
       action_ref:
         description: Ref or commit SHA of zahyo-tech/levi-action to run
         required: false
@@ -80,6 +85,7 @@ jobs:
         id: verify
         env:
           SKIP_AUDIT: ${{ inputs.skip_audit }}
+          SEAM_ONLY: ${{ inputs.seam_only }}
           BASE_REF: ${{ steps.meta.outputs.base_ref }}
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -101,6 +107,9 @@ jobs:
           fi
           if [ "$SKIP_AUDIT" = "true" ]; then
             ARGS+=(--skip-audit)
+          fi
+          if [ "$SEAM_ONLY" = "true" ]; then
+            ARGS+=(--seam-only)
           fi
           set +e
           node "${ARGS[@]}"
