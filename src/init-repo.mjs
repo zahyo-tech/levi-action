@@ -86,13 +86,20 @@ function readSafeRegularFile(rootReal, relPath, maxBytes = MAX_PACKAGE_JSON_BYTE
 
 function detectPackageProfile(rootReal) {
   let hasPnpm = false;
+  let hasYarn = false;
   try {
     const lockInfo = inspectSafePath(rootReal, "pnpm-lock.yaml");
     hasPnpm = lockInfo.exists && lockInfo.stat.isFile();
   } catch {
     hasPnpm = false;
   }
-  const profile = hasPnpm ? "pnpm-scripts" : "npm-scripts";
+  try {
+    const yarnLock = inspectSafePath(rootReal, "yarn.lock");
+    hasYarn = yarnLock.exists && yarnLock.stat.isFile();
+  } catch {
+    hasYarn = false;
+  }
+  const profile = hasPnpm ? "pnpm-scripts" : hasYarn ? "yarn-scripts" : "npm-scripts";
   let steps = ["test"];
   let deployKind = "none";
   let deployOutputDir = null;
@@ -276,7 +283,7 @@ export function generateRepoScaffold({
     "",
     "## Verification",
     "",
-    `Run the declared checks (${steps.map((s) => `\`${profile === "pnpm-scripts" ? "pnpm" : "npm"} run ${s}\``).join(", ")}) before opening a pull request.`,
+    `Run the declared checks (${steps.map((s) => `\`${profile === "pnpm-scripts" ? "pnpm" : profile === "yarn-scripts" ? "yarn" : "npm"} run ${s}\``).join(", ")}) before opening a pull request.`,
     "",
   ].join("\n");
 

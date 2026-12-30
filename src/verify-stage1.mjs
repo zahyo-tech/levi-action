@@ -8,7 +8,7 @@
 // 5. Validates modified HEAD levi.json against base manifest so PRs cannot sneak invalid or weakening manifest changes.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -55,14 +55,50 @@ function buildSanitizedEnv(sourceEnv = process.env) {
   return out;
 }
 
-function runCmd(cmd, args, cwd, timeoutMs = 300_000) {
+function resolveBundledYarnRelease(cwd) {
+  const releasesDir = resolve(cwd, ".yarn", "releases");
+  if (!existsSync(releasesDir)) return null;
+  try {
+    const dirStat = lstatSync(releasesDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    const candidates = readdirSync(releasesDir)
+      .filter((name) => /^yarn-[0-9][0-9A-Za-z._-]*\.cjs$/.test(name))
+      .sort();
+    if (candidates.length === 0) return null;
+    const candidatePath = resolve(releasesDir, candidates[candidates.length - 1]);
+    const st = lstatSync(candidatePath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    return candidatePath;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveScriptRunner(profile, cwd) {
+  if (profile === "pnpm-scripts") {
+    return { cmd: "pnpm", prefix: [], label: "pnpm", installArgs: ["install", "--frozen-lockfile", "--ignore-scripts"], extraEnv: {} };
+  }
+  if (profile === "yarn-scripts") {
+    const bundled = resolveBundledYarnRelease(cwd);
+    return {
+      cmd: bundled ? process.execPath : "yarn",
+      prefix: bundled ? [bundled] : [],
+      label: "yarn",
+      installArgs: ["install", "--immutable"],
+      extraEnv: { YARN_ENABLE_SCRIPTS: "false", YARN_ENABLE_TELEMETRY: "0" },
+    };
+  }
+  return { cmd: "npm", prefix: [], label: "npm", installArgs: ["ci", "--ignore-scripts"], extraEnv: {} };
+}
+
+function runCmd(cmd, args, cwd, timeoutMs = 300_000, extraEnv = {}) {
   const startedAt = Date.now();
   const res = spawnSync(cmd, args, {
     cwd,
     encoding: "utf8",
     timeout: timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
-    env: buildSanitizedEnv(process.env),
+    env: { ...buildSanitizedEnv(process.env), ...extraEnv },
   });
   return {
     exitCode: res.status ?? (res.signal ? 124 : 1),
@@ -349,15 +385,14 @@ export async function runStage1({
       }
     }
 
-    const runner = manifest.verify.profile === "pnpm-scripts" ? "pnpm" : "npm";
+    const runner = resolveScriptRunner(manifest.verify.profile, cwd);
 
     if (!pkgInvalid && !skipInstall && existsSync(pkgPath)) {
-      const installArgs = runner === "pnpm" ? ["install", "--frozen-lockfile", "--ignore-scripts"] : ["ci", "--ignore-scripts"];
-      const res = runCmd(runner, installArgs, cwd, 240_000);
+      const res = runCmd(runner.cmd, [...runner.prefix, ...runner.installArgs], cwd, 240_000, runner.extraEnv);
       steps.push({ name: "install", status: res.exitCode === 0 ? "passed" : "failed", duration_ms: res.durationMs });
       if (res.exitCode !== 0) {
         failedStage = "install";
-        failures.push(...extractFailureDiagnostics(`${res.stdout}\n${res.stderr}\n${res.error ?? ""}`, "install", `${runner} ${installArgs.join(" ")}`));
+        failures.push(...extractFailureDiagnostics(`${res.stdout}\n${res.stderr}\n${res.error ?? ""}`, "install", `${runner.label} ${runner.installArgs.join(" ")}`));
       }
     }
 
@@ -371,16 +406,16 @@ export async function runStage1({
             file: "package.json",
             line: 1,
             message: `Declared verify step "${stepName}" is missing from package.json scripts.`,
-            repro_cmd: `${runner} run ${stepName}`,
+            repro_cmd: `${runner.label} run ${stepName}`,
             fix_hint: `Add "${stepName}" to package.json scripts or update levi.json verify.steps.`,
           });
           break;
         }
-        const res = runCmd(runner, ["run", stepName], cwd, 300_000);
+        const res = runCmd(runner.cmd, [...runner.prefix, "run", stepName], cwd, 300_000, runner.extraEnv);
         steps.push({ name: stepName, status: res.exitCode === 0 ? "passed" : "failed", duration_ms: res.durationMs });
         if (res.exitCode !== 0) {
           failedStage = stepName;
-          failures.push(...extractFailureDiagnostics(`${res.stdout}\n${res.stderr}\n${res.error ?? ""}`, stepName, `${runner} run ${stepName}`));
+          failures.push(...extractFailureDiagnostics(`${res.stdout}\n${res.stderr}\n${res.error ?? ""}`, stepName, `${runner.label} run ${stepName}`));
           break;
         }
       }
@@ -389,7 +424,7 @@ export async function runStage1({
     if (!pkgInvalid && !skipAudit && failedStage === null) {
       const hasNpmLock = existsSync(resolve(cwd, "package-lock.json"));
       const hasPnpmLock = existsSync(resolve(cwd, "pnpm-lock.yaml"));
-      if (runner === "pnpm" && hasPnpmLock) {
+      if (runner.label === "pnpm" && hasPnpmLock) {
         const res = runCmd("pnpm", ["audit", "--prod", "--audit-level=high"], cwd, 60_000);
         steps.push({ name: "audit", status: res.exitCode === 0 ? "passed" : "failed", duration_ms: res.durationMs });
         if (res.exitCode !== 0) {

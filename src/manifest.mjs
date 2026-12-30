@@ -14,7 +14,7 @@ const ALLOWED_MODES = new Set(["upstream", "custom_fork"]);
 const ALLOWED_AUTO_SYNC = new Set(["pr", "auto_patch", "manual"]);
 const ALLOWED_SEAM_ROLES = new Set(["branding", "config", "extensions", "templates", "styles"]);
 const ALLOWED_RUNTIMES = new Set(["node-24", "node-26"]);
-const ALLOWED_PROFILES = new Set(["npm-scripts", "pnpm-scripts"]);
+const ALLOWED_PROFILES = new Set(["npm-scripts", "pnpm-scripts", "yarn-scripts"]);
 const ALLOWED_OS = new Set(["any", "linux", "macos", "windows"]);
 const ALLOWED_DEPLOY_KINDS = new Set(["static", "next-starter", "self-host", "none"]);
 const ALLOWED_TRIGGERS = new Set(["maintainer", "trusted_claims", "off"]);
@@ -108,6 +108,17 @@ export function parseManifest(raw) {
     issues.push('mode must be "upstream" or "custom_fork"');
   }
 
+  let description = null;
+  if (data.description !== undefined && data.description !== null) {
+    if (typeof data.description !== "string" || /[\u0000-\u001f\u007f]/.test(data.description)) {
+      issues.push("description must be a plain single-line string");
+    } else {
+      const cleaned = data.description.trim();
+      if (cleaned.length > 200) issues.push("description must be at most 200 characters");
+      else if (cleaned.length > 0) description = cleaned;
+    }
+  }
+
   let upstream = null;
   if (data.mode === "custom_fork" || data.upstream !== undefined) {
     if (!isPlainObject(data.upstream)) {
@@ -191,7 +202,7 @@ export function parseManifest(raw) {
   const runtime = safeVerify.runtime ?? "node-24";
   if (!ALLOWED_RUNTIMES.has(runtime)) issues.push("verify.runtime must be node-24 or node-26");
   const profile = safeVerify.profile ?? "npm-scripts";
-  if (!ALLOWED_PROFILES.has(profile)) issues.push("verify.profile must be npm-scripts or pnpm-scripts");
+  if (!ALLOWED_PROFILES.has(profile)) issues.push("verify.profile must be npm-scripts, pnpm-scripts, or yarn-scripts");
 
   const rawSteps = Array.isArray(safeVerify.steps) ? safeVerify.steps : [];
   if (rawSteps.length === 0 || rawSteps.length > 10) {
@@ -277,6 +288,7 @@ export function parseManifest(raw) {
   return {
     schema: "levi.v1",
     mode: data.mode,
+    ...(description ? { description } : {}),
     upstream,
     customization: {
       seams,

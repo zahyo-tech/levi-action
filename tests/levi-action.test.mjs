@@ -10,7 +10,7 @@ import { ManifestError, parseManifest, parseManifestFile } from "../src/manifest
 import { buildAgentPacket, extractFailureDiagnostics, extractPacketFromMarkdown, redactText, renderPacketMarkdown } from "../src/packet.mjs";
 import { evaluateSeamGuard, matchGlob } from "../src/seam-guard.mjs";
 import { runUpstreamSync } from "../src/sync-upstream.mjs";
-import { parseGitRawDiffZ, reportPacketViaOidc, runStage1 } from "../src/verify-stage1.mjs";
+import { parseGitRawDiffZ, reportPacketViaOidc, resolveScriptRunner, runStage1 } from "../src/verify-stage1.mjs";
 import { buildReviewMessages, detectSensitivePaths, fetchAuthoritativePrContext, runStage2 } from "../src/verify-stage2.mjs";
 
 function makeTempDir(prefix = "levi-action-test-") {
@@ -884,4 +884,41 @@ test("packet: extracts file and line number from node --test AssertionError outp
   assert.equal(assertion.file, "scripts/test-brand-seam.mjs");
   assert.equal(assertion.line, 13);
   assert.ok(assertion.fix_hint.includes("scripts/test-brand-seam.mjs:13"));
+});
+
+test("yarn-scripts profile and manifest description: supports bundled Yarn 4 releases and rejects unsafe symlinks", () => {
+  const parsed = parseManifest({
+    schema: "levi.v1",
+    mode: "upstream",
+    description: "Local-first personal finance and budgeting project.",
+    verify: { profile: "yarn-scripts", steps: ["test:custom", "build:levi"] },
+  });
+  assert.equal(parsed.verify.profile, "yarn-scripts");
+  assert.equal(parsed.description, "Local-first personal finance and budgeting project.");
+  assert.throws(() =>
+    parseManifest({
+      schema: "levi.v1",
+      mode: "upstream",
+      description: "bad\nline",
+      verify: { profile: "yarn-scripts", steps: ["test"] },
+    }),
+  );
+
+  const dir = makeTempDir("levi-yarn-");
+  try {
+    const plain = resolveScriptRunner("yarn-scripts", dir);
+    assert.equal(plain.cmd, "yarn");
+    assert.deepEqual(plain.prefix, []);
+    assert.equal(plain.extraEnv.YARN_ENABLE_SCRIPTS, "false");
+
+    const releases = join(dir, ".yarn", "releases");
+    mkdirSync(releases, { recursive: true });
+    const releaseFile = join(releases, "yarn-4.19.0.cjs");
+    writeFileSync(releaseFile, "module.exports = {};\n");
+    const bundled = resolveScriptRunner("yarn-scripts", dir);
+    assert.equal(bundled.cmd, process.execPath);
+    assert.deepEqual(bundled.prefix, [releaseFile]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
