@@ -1,6 +1,6 @@
 {
   "name": "@zahyo/levi-action",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Reusable split-job verification gate, BYOK adversarial review, seam guard, agent failure packets, and upstream fork sync for Levi Factory.",
   "type": "module",
   "license": "MIT",

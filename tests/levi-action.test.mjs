@@ -799,7 +799,13 @@ test("init-repo: detects npm/pnpm scripts & custom seams, rejects symlinks & inv
       defaultBranch: "master",
       actionRef: "v0.2.0",
     });
-    assert.deepEqual(res.written.sort(), [".github/workflows/levi-stage2.yml", ".github/workflows/levi.yml", "CUSTOMIZE.md", "levi.json"]);
+    assert.deepEqual(res.written.sort(), [
+      ".github/workflows/levi-stage2.yml",
+      ".github/workflows/levi-sync.yml",
+      ".github/workflows/levi.yml",
+      "CUSTOMIZE.md",
+      "levi.json",
+    ]);
 
     const parsed = parseManifestFile(join(dir, "levi.json"));
     assert.equal(parsed.mode, "custom_fork");
@@ -814,7 +820,7 @@ test("init-repo: detects npm/pnpm scripts & custom seams, rejects symlinks & inv
     // Re-running without overwrite skips existing files cleanly
     const second = initRepo({ workdir: dir, mode: "custom_fork", upstreamRepo: "zahyo-tech/invoify-levi", actionRef: "v0.2.0" });
     assert.equal(second.written.length, 0);
-    assert.equal(second.skipped.length, 4);
+    assert.equal(second.skipped.length, 5);
 
     // Rejects dangling symlink & parent directory symlink outside workdir
     const symDir1 = makeTempDir();

@@ -243,6 +243,26 @@ export function generateRepoScaffold({
     "",
   ].join("\n");
 
+  const syncWorkflow = [
+    "name: Levi Upstream Sync",
+    "",
+    "on:",
+    "  schedule:",
+    '    - cron: "0 9 * * 1"',
+    "  workflow_dispatch:",
+    "",
+    "jobs:",
+    "  sync:",
+    `    uses: zahyo-tech/levi-action/.github/workflows/sync-upstream.yml@${actionRef}`,
+    "    with:",
+    `      upstream_branch: ${JSON.stringify(defaultBranch)}`,
+    `      action_ref: ${JSON.stringify(actionRef)}`,
+    "    permissions:",
+    "      contents: write",
+    "      pull-requests: write",
+    "",
+  ].join("\n");
+
   const customizeGuide = [
     "# Customization Guide",
     "",
@@ -265,6 +285,7 @@ export function generateRepoScaffold({
     "CUSTOMIZE.md": customizeGuide,
     ".github/workflows/levi.yml": stage1Workflow,
     ".github/workflows/levi-stage2.yml": stage2Workflow,
+    ".github/workflows/levi-sync.yml": syncWorkflow,
   };
 }
 

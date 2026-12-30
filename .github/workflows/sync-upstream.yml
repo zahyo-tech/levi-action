@@ -48,8 +48,19 @@ jobs:
         with:
           node-version: ${{ inputs.node_version }}
 
+      - name: Check fork mode in levi.json
+        id: mode
+        run: |
+          set -euo pipefail
+          MODE="$(node -e 'const fs=require("node:fs"); try { console.log(JSON.parse(fs.readFileSync("repo/levi.json","utf8")).mode || "upstream"); } catch { console.log("none"); }')"
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          if [ "$MODE" != "custom_fork" ]; then
+            echo "Skipping upstream sync: levi.json mode is '${MODE}' (only runs on custom_fork repositories)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Merge upstream & emit Agent Packet (no GH_TOKEN exposed)
         id: sync
+        if: steps.mode.outputs.mode == 'custom_fork'
         env:
           UPSTREAM_BRANCH: ${{ inputs.upstream_branch }}
         run: |
